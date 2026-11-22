@@ -76,7 +76,12 @@ class AgentState(TypedDict, total=False):
     spec: DrawingSpec
     errors: Annotated[list[DrawingError], operator.add]
     bom: Annotated[list[BOMItem], operator.add]
-    process_plan: Annotated[list[ProcessStep], operator.add]
+    # NO reducer on purpose: the process plan is the *latest* round's output,
+    # not an accumulation. With operator.add the reflection loop appends each
+    # revision, so a plan of N steps reported round after round grows to 2N, 3N
+    # and any step-count metric is silently inflated. Per-round revisions are
+    # preserved in process_plan_history instead.
+    process_plan: list[ProcessStep]
     # Reflection state (used by Chief Verifier ↔ Process Recommender loop)
     verification_notes: Annotated[list[str], operator.add]
     reflection_iterations: int

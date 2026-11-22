@@ -45,14 +45,16 @@ class ProcessPlanLLMResult(BaseModel):
 
 
 def _rag_query_sync(query_text: str, n_results: int = 3) -> tuple[str, list[str]]:
-    """Sync RAG query. Returns (formatted_context, raw_texts_list)."""
-    try:
-        client = get_client(persist=True)
-        coll = get_or_create_collection(client, COLLECTION_MANUALS)
-        results = query(coll, query_text, n_results=n_results)
-        return format_results(results), [r["text"] for r in results]
-    except Exception:
-        return "", []
+    """Sync RAG query. Returns (formatted_context, raw_texts_list).
+
+    Raises on failure — the caller records a note so a degraded retrieval is
+    visible in ``verification_notes`` instead of silently becoming an empty
+    context the LLM treats as "nothing to go on".
+    """
+    client = get_client(persist=True)
+    coll = get_or_create_collection(client, COLLECTION_MANUALS)
+    results = query(coll, query_text, n_results=n_results)
+    return format_results(results), [r["text"] for r in results]
 
 
 async def process_recommender_node(state: AgentState) -> dict:
@@ -74,7 +76,13 @@ async def process_recommender_node(state: AgentState) -> dict:
     if not query_text:
         query_text = "钣金加工"
 
-    rag_context, rag_raw = await asyncio.to_thread(_rag_query_sync, query_text)
+    notes: list[str] = []
+    rag_raw: list[str] = []
+    try:
+        rag_context, rag_raw = await asyncio.to_thread(_rag_query_sync, query_text)
+    except Exception as e:
+        rag_context = ""
+        notes.append(f"[Phase5] RAG 召回失败，降级为通用工艺知识: {e!s}")
 
     context = {
         "material": spec.get("material"),
@@ -98,14 +106,22 @@ async def process_recommender_node(state: AgentState) -> dict:
             + str(context)[:3000]
         )
         result = await llm.ainvoke(prompt)
+        steps = [s.model_dump() for s in result.steps]
         return {
-            "process_plan": [s.model_dump() for s in result.steps],
+            # process_plan carries no reducer: each round replaces the last.
+            "process_plan": steps,
+            "process_plan_history": [steps],
             "rag_context": rag_raw,
+            "verification_notes": notes,
         }
     except Exception as e:
+        # Deliberately does NOT write process_plan — a failed revision must not
+        # wipe the last good plan. The empty history entry records the attempt.
         return {
-            "process_plan": [],
             "process_plan_history": [[]],
             "rag_context": rag_raw,
-            "verification_notes": [f"[Phase5] Process Recommender failed: {e!s}"],
+            "verification_notes": [
+                *notes,
+                f"[Phase5] Process Recommender failed: {e!s}",
+            ],
         }

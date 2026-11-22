@@ -282,11 +282,16 @@ async def test_process_recommender_node_handles_llm_failure(monkeypatch) -> None
         raise RuntimeError("simulated LLM unavailability")
 
     monkeypatch.setattr(m, "get_structured_llm", boom)
-    result = await m.process_recommender_node(
-        {"spec": {"material": "Q235B", "thickness_mm": 5.0}}
-    )
-    # Either an empty plan or a graceful degradation note — both acceptable.
-    assert "process_plan" in result
+    result = await m.process_recommender_node({"spec": {"material": "Q235B", "thickness_mm": 5.0}})
+    # A failed revision must NOT overwrite the last good plan, so process_plan
+    # is deliberately absent from the returned update -- LangGraph then leaves
+    # the existing value untouched.
+    assert "process_plan" not in result
+    # The failed round is still recorded so the history is not silently short.
+    assert result["process_plan_history"] == [[]]
+    # And the failure is surfaced rather than swallowed.
+    notes = result["verification_notes"]
+    assert any("Process Recommender failed" in n for n in notes), notes
 
 
 # ---------------------------------------------------------------------------
