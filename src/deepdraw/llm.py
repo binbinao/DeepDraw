@@ -80,9 +80,7 @@ class ModelProfile:
 
 
 _BUILTIN_PROFILES: dict[str, ModelProfile] = {
-    "gpt4o": ModelProfile(
-        name="gpt4o", provider="openai", model_id="gpt-4o", temperature=0.0
-    ),
+    "gpt4o": ModelProfile(name="gpt4o", provider="openai", model_id="gpt-4o", temperature=0.0),
     "gpt4o_mini": ModelProfile(
         name="gpt4o_mini", provider="openai", model_id="gpt-4o-mini", temperature=0.0
     ),
@@ -138,9 +136,7 @@ def _parse_extra_headers(text: str | None) -> dict[str, str]:
 def _openai_compat_extra() -> dict[str, Any]:
     """Build kwargs for any ``openai-compatible`` profile from env."""
     base_url = os.environ.get("OPENAI_COMPAT_BASE_URL")
-    api_key = os.environ.get("OPENAI_COMPAT_API_KEY") or os.environ.get(
-        "OPENAI_API_KEY"
-    )
+    api_key = os.environ.get("OPENAI_COMPAT_API_KEY") or os.environ.get("OPENAI_API_KEY")
     extra: dict[str, Any] = {}
     if base_url:
         extra["base_url"] = base_url
@@ -162,9 +158,7 @@ def _build_profile_from_env(name: str) -> ModelProfile:
     if name not in {"deepseek_chat", "openai_compat"}:
         return base
     extra = _openai_compat_extra()
-    model_id = (
-        os.environ.get("OPENAI_COMPAT_MODEL") if name == "openai_compat" else base.model_id
-    )
+    model_id = os.environ.get("OPENAI_COMPAT_MODEL") if name == "openai_compat" else base.model_id
     return ModelProfile(
         name=name,
         provider=base.provider,
@@ -184,10 +178,7 @@ def _resolve_profile(profile_name: str) -> ModelProfile:
     2. Otherwise return the registered builtin as-is.
     """
     if profile_name not in _BUILTIN_PROFILES:
-        raise KeyError(
-            f"Unknown LLM profile: {profile_name!r}. "
-            f"Known: {sorted(_BUILTIN_PROFILES)}"
-        )
+        raise KeyError(f"Unknown LLM profile: {profile_name!r}. Known: {sorted(_BUILTIN_PROFILES)}")
     base = _BUILTIN_PROFILES[profile_name]
     # Third-party profiles: openai provider key + OPENAI_COMPAT_BASE_URL set.
     if (
@@ -224,16 +215,13 @@ def _agent_profile_name(agent_name: str) -> str:
     3. ``_LLM_CONFIG[agent_name]["profile"]`` builtin
     """
     if agent_name not in _LLM_CONFIG:
-        raise KeyError(
-            f"Unknown agent: {agent_name}. Known: {sorted(_LLM_CONFIG)}"
-        )
+        raise KeyError(f"Unknown agent: {agent_name}. Known: {sorted(_LLM_CONFIG)}")
     env_key = f"DEEPDRAW_LLM_{agent_name.upper()}"
     override = os.environ.get(env_key)
     if override:
         if override not in _BUILTIN_PROFILES:
             raise KeyError(
-                f"{env_key}={override!r} is not a known profile. "
-                f"Known: {sorted(_BUILTIN_PROFILES)}"
+                f"{env_key}={override!r} is not a known profile. Known: {sorted(_BUILTIN_PROFILES)}"
             )
         return override
     default = os.environ.get("DEEPDRAW_LLM_DEFAULT")

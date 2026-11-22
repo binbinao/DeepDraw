@@ -12,3 +12,7 @@ build/
 
 # Phase 7 generated NG drawings — regenerate via `python scripts/generate_ng_drawings.py`
 fixtures/ng_drawings/*.pdf
+
+# ChromaDB persistence — regenerate via `deepdraw index`.
+# Tracking it makes every `deepdraw index` run produce a spurious binary diff.
+.chroma_db/

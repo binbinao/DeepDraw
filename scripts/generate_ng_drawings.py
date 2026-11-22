@@ -211,9 +211,7 @@ def main(argv: list[str] | None = None) -> int:
             written += 1
 
     print(f"[green]✓[/green] Generated {written} PDF(s) + manifest at {args.output_dir}")
-    print(
-        f"  → run: deepdraw poc validate --scenarios {manifest_path}"
-    )
+    print(f"  → run: deepdraw poc validate --scenarios {manifest_path}")
     return 0
 
 
