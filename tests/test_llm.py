@@ -212,9 +212,7 @@ class TestGetLlM:
         with pytest.raises(KeyError, match="Unknown agent"):
             get_llm("not_a_real_agent")
 
-    def test_missing_integration_package_raises_runtimeerror(
-        self, monkeypatch
-    ):
+    def test_missing_integration_package_raises_runtimeerror(self, monkeypatch):
         # Pretend the openai package isn't importable.
         import builtins
 
