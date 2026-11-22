@@ -1,0 +1,7 @@
+# Small-N real-data template for `deepdraw poc validate --allow-partial`.
+# Copy this file, replace the two examples with your real drawings, and leave
+# unknown ground-truth fields as null / [] / 0 — never guess a value.
+# Missing dimensions score n/a (never a pass); PRD criteria must NOT be claimed
+# from a partial-ground-truth run. See docs/poc-runbook.md.
+{"name":"real-ng-001","pdf_path":"fixtures/ng_drawings/real_001.pdf","expected_material":"Q235B","expected_thickness":5.0,"expected_surface_treatment":null,"expected_batch_size":null,"expected_errors":[{"error_type":"missing_dimension"}],"expected_process_steps_min":2}
+{"name":"real-ng-002","pdf_path":"fixtures/ng_drawings/real_002.pdf","expected_material":null,"expected_thickness":null,"expected_surface_treatment":null,"expected_batch_size":null,"expected_errors":[],"expected_process_steps_min":0}

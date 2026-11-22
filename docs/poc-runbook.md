@@ -149,6 +149,32 @@ These are upper-bound proxies for what the real PRD metrics will be. They
 become meaningful once we plug in real NG drawings with real annotations
 from prior human review.
 
+## Small-N real-data path (no 100 drawings yet)
+
+If only a handful of real NG drawings are available, start there — do not
+block on collecting 100. Use the committed template
+`fixtures/ng_drawings/real_data_template.jsonl`:
+
+```bash
+# 1. Copy the template, replace the two example records with your real drawings.
+cp fixtures/ng_drawings/real_data_template.jsonl fixtures/ng_drawings/real_small_n.jsonl
+# 2. Leave unknown truth fields null / [] / 0; never guess a value.
+# 3. Run in partial mode (strict validate would exit 2 by design):
+deepdraw poc validate --scenarios fixtures/ng_drawings/real_small_n.jsonl \
+                      --allow-partial -o poc-validation.md
+```
+
+Rules for partial mode:
+
+- Every missing dimension renders `n/a` — never 0 or 1, never a pass.
+- The CLI prints an explicit "PARTIAL ground truth" warning and states that
+  PRD Phase 7 criteria (>95% coverage / >50% miss reduction) must NOT be
+  claimed from the run.
+- Add ground truth progressively as reviewers confirm it; re-run and the
+  `Scored / Total` denominators grow with each annotation cycle.
+- The 100 synthetic drawings remain a **regression** dataset only; they do
+  not validate the PRD hypothesis about real historical NG drawings.
+
 ## Real-data workflow
 
 To replace the synthetic dataset with real historical NG drawings:
@@ -213,10 +239,11 @@ later if it becomes noisy in CI logs.
 
 ### `poc validate` exits 2 immediately
 
-One or more scenarios in the manifest are missing required fields. Run
-`poc run` (which doesn't validate) and inspect the output:
-`expected_errors is empty` is the most common cause when first adding
-real drawings.
+One or more scenarios in the manifest are missing required fields. Either
+fill them in, or — for a small-N real-data run where some truth is genuinely
+unknown — use `--allow-partial` and accept `n/a` metrics plus an explicit
+"do NOT claim PRD criteria" warning. `expected_errors is empty` is the
+most common cause when first adding real drawings.
 
 ### Tests pass locally but CI fails on `tests/test_poc.py`
 
@@ -241,7 +268,7 @@ src/deepdraw/cli.py                      # `deepdraw poc` sub-app
 
 ## Next steps
 
-- [ ] Business-side unlock: real NG drawings + reviewer notes
+- [ ] Business-side unlock: real NG drawings + reviewer notes (start small-N; 100 full-truth drawings remain the PRD hypothesis)
 - [ ] Plug into a real model provider; rerun for genuine PRD metrics
 - [ ] Track `docs/poc-runbook.md` changes in the same PR as any harness
       schema change
