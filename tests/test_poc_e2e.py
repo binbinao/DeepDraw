@@ -5,21 +5,26 @@ LLM returns the **ground truth** recorded in ``manifest.jsonl``. The graph
 itself, the harness, and the aggregator are all real — only the chat-model
 calls are stubbed.
 
-Expected outcome on the 100 synthetic NG scenarios::
+Split into two tiers:
 
-    scenarios_run             == 100
-    material_pass_rate        == 1.0
-    thickness_pass_rate       == 1.0
-    process_steps_pass_rate   == 1.0
-    avg_error_recall          == 1.0
-    avg_error_precision       == 1.0
-    final_status              success for every scenario
+* ``test_e2e_representative_*`` — a handful of scenarios, runs in the default
+  suite, catches agent↔state contract and metric-math regressions.
+* ``test_e2e_full_100_*`` — the whole manifest, marked ``slow`` (~3 min). Run
+  with ``pytest -m slow``. This used to be the *only* test and ate ~66% of
+  suite wall-clock for assertions that could not fail.
 
-If this drifts, either the harness's metric math or the agent↔state
-contracts broke. Fix the harness, not the agents.
+Both tiers assert::
 
-Real NG drawings (and any harness whose provider can't speak OpenAI-compatible)
-should: defer this module's logic until business-side unlock lands.
+    material_pass_rate == thickness_pass_rate == process_steps_pass_rate == 1.0
+    avg_error_recall == avg_error_precision == 1.0
+    final_status == "success" for every scenario
+
+If this drifts, either the harness's metric math or the agent↔state contracts
+broke. Fix the harness, not the agents.
+
+The synthetic PDFs are **gitignored** (``fixtures/ng_drawings/*.pdf``); they are
+regenerated with ``python scripts/generate_ng_drawings.py``. Both tiers skip
+when they are absent, so a fresh clone is green instead of red.
 """
 
 from __future__ import annotations
@@ -47,6 +52,25 @@ FIXTURES_DIR = Path(__file__).parent / "fixtures"
 # Manifest lives at the repo root (fixtures/ng_drawings/), not under tests/.
 REPO_ROOT = Path(__file__).resolve().parents[1]
 MANIFEST = REPO_ROOT / "fixtures" / "ng_drawings" / "manifest.jsonl"
+
+# Scenarios chosen to span the manifest's shape: differing materials,
+# thicknesses, and process-step counts.
+REPRESENTATIVE_INDICES = [0, 17, 34, 61, 88]
+
+
+def _skip_without_drawings(scenarios: list[PoCScenario]) -> None:
+    """Skip when the gitignored synthetic PDFs have not been generated.
+
+    The manifest is committed but its drawings are not, so on a fresh clone the
+    manifest loads fine and every scenario then fails on a missing file. Callers
+    must check the manifest exists before loading it.
+    """
+    missing = [s.pdf_path for s in scenarios if not Path(s.pdf_path).exists()]
+    if missing:
+        pytest.skip(
+            f"{len(missing)} synthetic drawing(s) missing (e.g. {missing[0]}); "
+            "run scripts/generate_ng_drawings.py"
+        )
 
 
 class _GroundTruthLLM:
@@ -155,14 +179,19 @@ def _verifier_payload(gt: dict) -> VerificationResult:
     )
 
 
+def _load_scenarios_or_skip() -> list[PoCScenario]:
+    """Load the manifest, skipping cleanly when it or its PDFs are absent."""
+    if not MANIFEST.exists():
+        pytest.skip(f"{MANIFEST} not generated; run scripts/generate_ng_drawings.py")
+    scenarios = load_scenarios(MANIFEST.resolve())
+    _skip_without_drawings(scenarios)
+    return scenarios
+
+
 @pytest.fixture
 def ground_truth_lookup():
     """Index manifest.jsonl by scenario name."""
-    manifest = MANIFEST.resolve()
-    if not manifest.exists():
-        pytest.skip(f"{manifest} not generated yet; run scripts/generate_ng_drawings.py")
-    scenarios = load_scenarios(manifest)
-    return {s.name: s.__dict__ for s in scenarios}
+    return {s.name: s.__dict__ for s in _load_scenarios_or_skip()}
 
 
 @pytest.fixture
@@ -179,9 +208,7 @@ def patch_agents(monkeypatch, ground_truth_lookup):
 
     def make_factory(agent_name: str):
         def factory(agent_arg: str, schema: type):
-            fake = _GroundTruthLLM(
-                agent_arg, schema, factories[agent_arg], ground_truth_lookup
-            )
+            fake = _GroundTruthLLM(agent_arg, schema, factories[agent_arg], ground_truth_lookup)
             payloads_by_agent[agent_arg].append(fake)
             return fake
 
@@ -198,13 +225,8 @@ def patch_agents(monkeypatch, ground_truth_lookup):
     }
 
 
-@pytest.mark.asyncio
-async def test_e2e_100_scenarios_hit_full_pass(monkeypatch, patch_agents) -> None:
-    """Ground-truth LLMs drive all 100 scenarios to 100% pass rate."""
-    scenarios = load_scenarios(MANIFEST.resolve())
-    assert len(scenarios) == 100, "manifest must contain exactly 100 scenarios"
-
-    # Wrap run_scenario so each scenario is marked active during execution.
+def _activate_scenario(monkeypatch) -> None:
+    """Wrap run_scenario so each scenario is marked active during execution."""
     from deepdraw.tools import poc as poc_mod
 
     original_run_scenario = poc_mod.run_scenario
@@ -218,30 +240,138 @@ async def test_e2e_100_scenarios_hit_full_pass(monkeypatch, patch_agents) -> Non
 
     monkeypatch.setattr(poc_mod, "run_scenario", tracked)
 
-    results = await run_poc(scenarios)
-    agg = aggregate(results)
 
-    assert agg["scenarios_run"] == 100
+def _assert_full_pass(results, agg) -> None:
+    """Shared contract: ground-truth LLMs must reproduce ground truth exactly."""
     assert agg["material_pass_rate"] == 1.0, agg
     assert agg["thickness_pass_rate"] == 1.0, agg
     assert agg["process_steps_pass_rate"] == 1.0, agg
     assert agg["avg_error_recall"] == 1.0, agg
     assert agg["avg_error_precision"] == 1.0, agg
-
-    # Every scenario's reflection loop converged to status=success on the
-    # first iteration (verifier returned success → END immediately).
+    # Nothing may fall through as unscorable while every agent is stubbed.
+    assert agg["material_scored"] == len(results), agg
+    assert agg["avg_error_precision_scored"] == len(results), agg
     success = [r for r in results if r.final_status == "success"]
-    assert len(success) == 100, f"only {len(success)}/100 reached success"
+    assert len(success) == len(results), f"only {len(success)}/{len(results)} reached success"
 
 
+def _install_silent_agents(monkeypatch) -> None:
+    """Stub every agent so the auditor finds zero errors.
+
+    Each agent still gets the payload type it expects -- only the ground truth
+    is emptied -- so this isolates "the auditor found nothing" from "an agent
+    blew up on the wrong response type".
+    """
+    empty_ground_truth: dict[str, dict] = {}
+    payloads = {
+        "spec_interpreter": _spec_payload,
+        "drawing_auditor": _auditor_payload,
+        "bom_generator": _bom_payload,
+        "process_recommender": _process_payload,
+        "chief_verifier": _verifier_payload,
+    }
+
+    def make_factory(factory):
+        def build(agent_arg: str, schema: type):
+            return _GroundTruthLLM(agent_arg, schema, factory, empty_ground_truth)
+
+        return build
+
+    for agent_name, factory in payloads.items():
+        monkeypatch.setattr(
+            f"deepdraw.agents.{agent_name}.get_structured_llm", make_factory(factory)
+        )
+
+
+@pytest.mark.asyncio
+async def test_e2e_representative_scenarios_hit_full_pass(monkeypatch, patch_agents) -> None:
+    """Default-suite tier: a representative slice must hit a 100% pass rate."""
+    scenarios = _load_scenarios_or_skip()
+    subset = [scenarios[i] for i in REPRESENTATIVE_INDICES]
+    _activate_scenario(monkeypatch)
+
+    results = await run_poc(subset)
+    _assert_full_pass(results, aggregate(results))
+
+
+@pytest.mark.asyncio
+async def test_e2e_representative_detected_steps_not_inflated(monkeypatch, patch_agents) -> None:
+    """Regression guard for the process_plan reducer bug.
+
+    process_plan carries no reducer, so a ground-truth plan of N steps must
+    report exactly N -- never 2N or 3N after reflection rounds. Under
+    operator.add the same plan reported 3 steps/round and inflated into the
+    teens while the step-count metric still reported PASS.
+    """
+    scenarios = _load_scenarios_or_skip()
+    subset = [scenarios[i] for i in REPRESENTATIVE_INDICES]
+    _activate_scenario(monkeypatch)
+
+    results = await run_poc(subset)
+    by_name = {r.scenario: r for r in results}
+    for s in subset:
+        expected_steps = max(s.expected_process_steps_min, 1)
+        assert by_name[s.name].detected_process_steps == expected_steps, (
+            f"{s.name}: reported {by_name[s.name].detected_process_steps} steps "
+            f"for a {expected_steps}-step ground truth -- the plan reducer is "
+            "accumulating again"
+        )
+
+
+@pytest.mark.asyncio
+async def test_e2e_no_detected_errors_is_not_a_perfect_precision(monkeypatch) -> None:
+    """Regression guard: detecting nothing must never score precision 1.0.
+
+    Every agent stub is replaced by one that finds zero errors. Recall must drop
+    to 0 and precision must be unscorable (None) -- a pipeline that found
+    nothing has no precision to claim, and reporting 1.0 is exactly what made
+    the harness look green while detecting nothing.
+    """
+    _install_silent_agents(monkeypatch)
+
+    scenarios = _load_scenarios_or_skip()
+    subset = [scenarios[i] for i in REPRESENTATIVE_INDICES]
+    _activate_scenario(monkeypatch)
+
+    results = await run_poc(subset)
+
+    for r in results:
+        assert r.error_recall == 0.0, f"{r.scenario}: expected recall 0.0, got {r.error_recall}"
+        assert r.error_precision is None, (
+            f"{r.scenario}: precision must be unscorable when nothing is "
+            f"detected, got {r.error_precision}"
+        )
+
+    agg = aggregate(results)
+    assert agg["avg_error_precision"] is None, agg
+    assert agg["avg_error_precision_scored"] == 0, agg
+
+
+@pytest.mark.slow
+@pytest.mark.asyncio
+async def test_e2e_full_100_scenarios_hit_full_pass(monkeypatch, patch_agents) -> None:
+    """Slow tier: ground-truth LLMs drive all 100 scenarios to 100% pass rate."""
+    scenarios = _load_scenarios_or_skip()
+    assert len(scenarios) == 100, "manifest must contain exactly 100 scenarios"
+    _activate_scenario(monkeypatch)
+
+    results = await run_poc(scenarios)
+    agg = aggregate(results)
+
+    assert agg["scenarios_run"] == 100
+    _assert_full_pass(results, agg)
+
+
+@pytest.mark.slow
 @pytest.mark.asyncio
 async def test_e2e_partial_ground_truth_drops_recall(
     monkeypatch, patch_agents, ground_truth_lookup
 ) -> None:
     """Sanity: mutating one scenario's expected_errors is a precision-walker.
+
     Recall drops proportionally; other 99 scenarios still hit 100%.
     """
-    scenarios = load_scenarios(MANIFEST.resolve())
+    scenarios = _load_scenarios_or_skip()
     # Pick scenario #0 and add a phantom expected error.
     target = scenarios[0]
     target.expected_errors = [
@@ -249,31 +379,20 @@ async def test_e2e_partial_ground_truth_drops_recall(
         {"error_type": "tolerance_conflict"},  # synthetic extra
     ]
 
-    from deepdraw.tools import poc as poc_mod
-
-    original_run_scenario = poc_mod.run_scenario
-
-    async def tracked(scenario: PoCScenario):
-        _ActiveScenario.current = scenario
-        try:
-            return await original_run_scenario(scenario)
-        finally:
-            _ActiveScenario.current = None
-
-    monkeypatch.setattr(poc_mod, "run_scenario", tracked)
+    _activate_scenario(monkeypatch)
 
     results = await run_poc(scenarios)
     agg = aggregate(results)
 
     # 99 scenarios hit recall=1.0; the mutated one hits recall=0.5
-    # (intersection = {missing_dimension}; expected = 2).
+    # (one matched instance out of two expected).
     expected_recall = (99 * 1.0 + 0.5) / 100
     assert agg["avg_error_recall"] == pytest.approx(expected_recall, abs=1e-3)
 
 
 def test_ground_truth_lookup_indexes_correctly(ground_truth_lookup) -> None:
     """The lookup fixture covers every scenario in the manifest."""
-    scenarios = load_scenarios(MANIFEST.resolve())
+    scenarios = _load_scenarios_or_skip()
     assert len(ground_truth_lookup) == len(scenarios) == 100
     # Spot-check one entry
     s = scenarios[0]

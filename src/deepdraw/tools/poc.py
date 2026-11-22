@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import time
+import uuid
+from collections import Counter
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -27,7 +29,13 @@ class PoCScenario:
 
 @dataclass
 class PoCResult:
-    """Result of running one scenario through the pipeline."""
+    """Result of running one scenario through the pipeline.
+
+    ``None`` in a match/recall/precision field means **not scorable** — the
+    scenario has no ground truth for that dimension, or the score has a zero
+    denominator. It never means "passed". Aggregate rates are computed over the
+    scorable subset only.
+    """
 
     scenario: str
     pdf_path: str
@@ -39,11 +47,51 @@ class PoCResult:
     detected_errors: list[dict]
     detected_process_steps: int
     rag_chunks_retrieved: int
-    material_match: bool = False
-    thickness_match: bool = False
-    error_recall: float = 0.0
-    error_precision: float = 0.0
-    process_steps_match: bool = False
+    material_match: bool | None = None
+    thickness_match: bool | None = None
+    error_recall: float | None = None
+    error_precision: float | None = None
+    process_steps_match: bool | None = None
+
+
+def _score_errors(expected: list[dict], detected: list[dict]) -> tuple[float | None, float | None]:
+    """Instance-level recall / precision over error_type multisets.
+
+    Scoring the *set* of distinct error_type strings hides under-detection: a
+    drawing with 3 expected findings of the same type counts the same whether
+    the auditor found 1 or 30. Counting instances (multiset intersection) makes
+    that visible.
+
+    Returns ``(None, None)`` whenever the denominator is 0. An undefined score is
+    reported as undefined — never as a perfect 1.0, which would credit a
+    pipeline that detected nothing at all.
+    """
+    exp = Counter(e.get("error_type") for e in expected)
+    det = Counter(e.get("error_type") for e in detected)
+    matched = sum((exp & det).values())
+    recall = matched / sum(exp.values()) if exp else None
+    precision = matched / sum(det.values()) if det else None
+    return recall, precision
+
+
+def ground_truth_coverage(scenario: PoCScenario) -> list[str]:
+    """Return the ground-truth dimensions missing from a scenario.
+
+    Used by `poc validate` to distinguish full ground truth (all four
+    scoreable dimensions declared) from partial ground truth. A partial
+    scenario can still be run — its missing dimensions simply score `n/a`
+    — but the caller must warn that PRD success criteria cannot be claimed.
+    """
+    problems: list[str] = []
+    if scenario.expected_material is None:
+        problems.append("expected_material")
+    if scenario.expected_thickness is None:
+        problems.append("expected_thickness")
+    if scenario.expected_process_steps_min <= 0:
+        problems.append("expected_process_steps_min > 0")
+    if not scenario.expected_errors:
+        problems.append("expected_errors")
+    return problems
 
 
 def load_scenarios(json_path: str | Path) -> list[PoCScenario]:
@@ -86,10 +134,18 @@ async def run_scenario(scenario: PoCScenario) -> PoCResult:
     scenario can't poison the entire batch. The error message is surfaced
     via ``detected_errors`` with ``error_type="pipeline_failure"`` so the
     Markdown report makes the failure obvious.
+
+    A failed run scores False against every ground truth it could have matched
+    (the pipeline produced nothing) but leaves recall/precision unscorable —
+    with nothing detected those ratios have no denominator.
     """
     pdf = Path(scenario.pdf_path)
     initial_state = {"drawing_path": str(pdf.absolute())}
-    config = {"configurable": {"thread_id": f"poc:{scenario.name}"}}
+    # A fresh thread per invocation. A stable id (e.g. f"poc:{name}") would let
+    # LangGraph replay checkpointed state from a previous run of the same
+    # scenario — errors, BOM and process plan accumulate, and after
+    # MAX_REFLECTION_ITERATIONS the reflection loop is skipped outright.
+    config = {"configurable": {"thread_id": f"poc:{scenario.name}:{uuid.uuid4().hex[:12]}"}}
 
     start = time.perf_counter()
     try:
@@ -111,8 +167,8 @@ async def run_scenario(scenario: PoCScenario) -> PoCResult:
             rag_chunks_retrieved=0,
             material_match=False,
             thickness_match=False,
-            error_recall=0.0,
-            error_precision=0.0,
+            error_recall=None,
+            error_precision=None,
             process_steps_match=False,
         )
     duration = time.perf_counter() - start
@@ -123,25 +179,21 @@ async def run_scenario(scenario: PoCScenario) -> PoCResult:
     rag = final.get("rag_context", []) or []
 
     material_match = (
-        spec.get("material") == scenario.expected_material if scenario.expected_material else True
+        spec.get("material") == scenario.expected_material
+        if scenario.expected_material is not None
+        else None
     )
     thickness_match = (
         abs((spec.get("thickness_mm") or 0) - scenario.expected_thickness) < 0.1
-        if scenario.expected_thickness
-        else True
+        if scenario.expected_thickness is not None
+        else None
     )
-
-    expected_error_types = {e.get("error_type") for e in scenario.expected_errors}
-    detected_error_types = {e.get("error_type") for e in detected_errors}
-    if expected_error_types:
-        intersection = expected_error_types & detected_error_types
-        recall = len(intersection) / len(expected_error_types)
-        precision = (
-            len(intersection) / len(detected_error_types) if detected_error_types else 1.0
-        )
-    else:
-        recall = 1.0
-        precision = 1.0 if not detected_errors else 0.0
+    recall, precision = _score_errors(scenario.expected_errors, detected_errors)
+    process_steps_match = (
+        len(process_plan) >= scenario.expected_process_steps_min
+        if scenario.expected_process_steps_min > 0
+        else None
+    )
 
     return PoCResult(
         scenario=scenario.name,
@@ -156,26 +208,60 @@ async def run_scenario(scenario: PoCScenario) -> PoCResult:
         rag_chunks_retrieved=len(rag),
         material_match=material_match,
         thickness_match=thickness_match,
-        error_recall=round(recall, 3),
-        error_precision=round(precision, 3),
-        process_steps_match=len(process_plan) >= scenario.expected_process_steps_min,
+        error_recall=round(recall, 3) if recall is not None else None,
+        error_precision=round(precision, 3) if precision is not None else None,
+        process_steps_match=process_steps_match,
     )
 
 
+def _mean(values: list[float | None]) -> tuple[float | None, int]:
+    """Average over the scorable values only. Returns (average, n_scored)."""
+    scored = [v for v in values if v is not None]
+    if not scored:
+        return None, 0
+    return round(sum(scored) / len(scored), 3), len(scored)
+
+
+def _rate(values: list[bool | None]) -> tuple[float | None, int]:
+    """Pass rate over the scorable values only. Returns (rate, n_scored)."""
+    scored = [v for v in values if v is not None]
+    if not scored:
+        return None, 0
+    return round(sum(scored) / len(scored), 3), len(scored)
+
+
 def aggregate(results: list[PoCResult]) -> dict:
-    """Compute aggregate stats."""
+    """Compute aggregate stats.
+
+    Every rate is computed over the **scorable subset** only: a scenario with no
+    ground truth is excluded from the denominator instead of being counted as a
+    pass, and the matching ``*_scored`` count is published alongside so the
+    denominator is never hidden.
+    """
     if not results:
         return {}
     n = len(results)
+
+    material_rate, material_scored = _rate([r.material_match for r in results])
+    thickness_rate, thickness_scored = _rate([r.thickness_match for r in results])
+    steps_rate, steps_scored = _rate([r.process_steps_match for r in results])
+    recall_avg, recall_scored = _mean([r.error_recall for r in results])
+    precision_avg, precision_scored = _mean([r.error_precision for r in results])
+
     return {
         "scenarios_run": n,
         "avg_duration_sec": round(sum(r.duration_sec for r in results) / n, 2),
         "total_duration_sec": round(sum(r.duration_sec for r in results), 2),
-        "material_pass_rate": round(sum(r.material_match for r in results) / n, 3),
-        "thickness_pass_rate": round(sum(r.thickness_match for r in results) / n, 3),
-        "avg_error_recall": round(sum(r.error_recall for r in results) / n, 3),
-        "avg_error_precision": round(sum(r.error_precision for r in results) / n, 3),
-        "process_steps_pass_rate": round(sum(r.process_steps_match for r in results) / n, 3),
+        "material_pass_rate": material_rate,
+        "material_scored": material_scored,
+        "thickness_pass_rate": thickness_rate,
+        "thickness_scored": thickness_scored,
+        "avg_error_recall": recall_avg,
+        "avg_error_recall_scored": recall_scored,
+        "avg_error_precision": precision_avg,
+        "avg_error_precision_scored": precision_scored,
+        "process_steps_pass_rate": steps_rate,
+        "process_steps_scored": steps_scored,
         "avg_reflection_iterations": round(sum(r.reflection_iterations for r in results) / n, 1),
         "status_distribution": dict(_status_dist(results)),
     }

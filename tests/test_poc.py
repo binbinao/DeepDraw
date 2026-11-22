@@ -11,6 +11,7 @@ from deepdraw.tools.poc import (
     PoCResult,
     PoCScenario,
     aggregate,
+    ground_truth_coverage,
     load_scenarios,
 )
 from deepdraw.tools.poc_report import render_report
@@ -143,7 +144,9 @@ async def test_run_scenario_does_not_touch_missing_pdf(monkeypatch, tmp_path):
         captured["state"] = initial_state
         return {"spec": {}, "errors": [], "process_plan": [], "status": "needs_human"}
 
-    monkeypatch.setattr(poc_mod, "graph", type("G", (), {"ainvoke": staticmethod(capture_invoke)})())
+    monkeypatch.setattr(
+        poc_mod, "graph", type("G", (), {"ainvoke": staticmethod(capture_invoke)})()
+    )
 
     phantom = tmp_path / "missing.pdf"
     scenario = PoCScenario(
@@ -197,9 +200,7 @@ class TestCliPocSubcommands:
 
         monkeypatch.setattr(poc_mod, "run_poc", fake_run)
         runner = CliRunner()
-        result = runner.invoke(
-            app, ["poc", "run", "--scenarios", str(SCENARIOS_FILE)]
-        )
+        result = runner.invoke(app, ["poc", "run", "--scenarios", str(SCENARIOS_FILE)])
         assert result.exit_code == 0
         out = result.output
         assert "Aggregate Metrics" in out
@@ -264,6 +265,56 @@ class TestCliPocSubcommands:
         assert "ground-truth coverage" in result.output
         assert "expected_material" in result.output
 
+    def test_poc_validate_allow_partial_warns_and_runs(self, monkeypatch, tmp_path) -> None:
+        """--allow-partial runs partial-ground-truth scenarios with n/a metrics."""
+        from typer.testing import CliRunner
+
+        from deepdraw.cli import app
+        from deepdraw.tools import poc as poc_mod
+
+        async def fake_run(scenarios):
+            return [
+                poc_mod.PoCResult(
+                    scenario=s.name,
+                    pdf_path=s.pdf_path,
+                    duration_sec=1.0,
+                    reflection_iterations=3,
+                    final_status="needs_human",
+                    detected_material="Q235B",
+                    detected_thickness=5.0,
+                    detected_errors=[],
+                    detected_process_steps=0,
+                    rag_chunks_retrieved=0,
+                    material_match=True,
+                    thickness_match=None,
+                    error_recall=None,
+                    error_precision=None,
+                    process_steps_match=None,
+                )
+                for s in scenarios
+            ]
+
+        monkeypatch.setattr(poc_mod, "run_poc", fake_run)
+        partial = tmp_path / "partial.json"
+        partial.write_text(
+            '[{"name":"x","pdf_path":"/tmp/x.pdf",'
+            '"expected_material":"Q235B","expected_thickness":null,'
+            '"expected_errors":[],"expected_process_steps_min":0}]'
+        )
+        out_file = tmp_path / "v.md"
+        runner = CliRunner()
+        result = runner.invoke(
+            app,
+            ["poc", "validate", "--scenarios", str(partial), "--allow-partial", "--output", str(out_file)],
+        )
+        assert result.exit_code == 0, result.output
+        assert "PARTIAL ground truth" in result.output
+        assert "Do NOT claim" in result.output
+        assert out_file.exists()
+        text = out_file.read_text()
+        assert "n/a" in text
+        assert "0 / 1" in text  # only material was scorable
+
     def test_poc_validate_passes_when_complete(self, monkeypatch, tmp_path) -> None:
         from typer.testing import CliRunner
 
@@ -311,6 +362,33 @@ class TestCliPocSubcommands:
         assert out_file.exists()
 
 
+class TestGroundTruthCoverage:
+    def test_full_and_partial_coverage(self) -> None:
+        full = PoCScenario(
+            name="full",
+            pdf_path="/tmp/full.pdf",
+            expected_material="Q235B",
+            expected_thickness=5.0,
+            expected_errors=[{"error_type": "missing_dimension"}],
+            expected_process_steps_min=2,
+        )
+        assert ground_truth_coverage(full) == []
+
+        partial = PoCScenario(
+            name="partial",
+            pdf_path="/tmp/partial.pdf",
+            expected_material="Q235B",
+            expected_thickness=None,
+            expected_errors=[],
+            expected_process_steps_min=0,
+        )
+        assert ground_truth_coverage(partial) == [
+            "expected_thickness",
+            "expected_process_steps_min > 0",
+            "expected_errors",
+        ]
+
+
 # ---------------------------------------------------------------------------
 # JSONL scenarios loader (Phase 7 100 NG drawings)
 # ---------------------------------------------------------------------------
@@ -339,7 +417,7 @@ class TestJsonlLoader:
             "\n"
             '{"name":"a","pdf_path":"/tmp/a.pdf"}\n'
             "  \n"
-            '# another comment\n'
+            "# another comment\n"
             '{"name":"b","pdf_path":"/tmp/b.pdf"}\n'
         )
         scenarios = load_scenarios(path)
