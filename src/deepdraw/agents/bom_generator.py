@@ -32,9 +32,10 @@ async def bom_generator_node(state: AgentState) -> dict:
 
     try:
         llm = get_structured_llm("bom_generator", BOMLLMResult)
-        prompt = load_prompt("bom_generator").safe_substitute(
-            pdf_text="\n\n".join(text_blocks)[:4000],
-        )
+        pdf_text = "\n\n".join(text_blocks)
+        if len(pdf_text) > 8000:
+            pdf_text = pdf_text[:8000] + "\n…[truncated]"
+        prompt = load_prompt("bom_generator").safe_substitute(pdf_text=pdf_text)
         result = await llm.ainvoke(prompt)
         return {"bom": [item.model_dump() for item in result.items]}
     except Exception as e:

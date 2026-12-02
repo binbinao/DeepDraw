@@ -266,6 +266,10 @@ def get_llm(agent_name: str):
     """
     profile = get_profile(agent_name)
     kwargs = profile.init_kwargs()
+    # A hung gateway must fail the node (and fall back) instead of stalling the
+    # whole graph forever: every LLM call is bounded.
+    kwargs.setdefault("timeout", 60)
+    kwargs.setdefault("max_retries", 1)
     extra = profile.extra
 
     if extra.get("base_url") and profile.provider == "openai":
@@ -281,6 +285,8 @@ def get_llm(agent_name: str):
             "model": profile.model_id,
             "temperature": profile.temperature,
             "openai_api_base": extra["base_url"],
+            "timeout": 60.0,
+            "max_retries": 1,
         }
         if extra.get("api_key"):
             chat_kwargs["openai_api_key"] = extra["api_key"]

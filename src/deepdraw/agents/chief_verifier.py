@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Literal
 
 from pydantic import BaseModel
@@ -43,14 +44,18 @@ async def chief_verifier_node(state: AgentState) -> dict:
     bom = state.get("bom", []) or []
     process_plan = state.get("process_plan", []) or []
 
+    round_no = state.get("reflection_iterations", 0) + 1
+    # Full artifacts, not counts: count-only context let the verifier invent
+    # step numbers and parameters that were never in the plan.
     context = {
         "spec": spec,
-        "errors_count": len(errors),
-        "bom_count": len(bom),
-        "process_steps": len(process_plan),
-        "bom_summary": bom[:5],
-        "process_summary": process_plan[:5],
+        "errors": errors,
+        "bom": bom,
+        "process_plan": process_plan,
     }
+    context_text = json.dumps(context, ensure_ascii=False, default=str)
+    if len(context_text) > 12000:
+        context_text = context_text[:12000] + "\n…(truncated)"
 
     notes: list[str] = []
     status = "needs_human"
@@ -59,20 +64,19 @@ async def chief_verifier_node(state: AgentState) -> dict:
         llm = get_structured_llm("chief_verifier", VerificationResult)
         prompt = (
             load_prompt("chief_verifier").safe_substitute()
-            + "\n\n## 当前 4 Agent 输出\n"
-            + str(context)[:3000]
+            + f"\n\n## 第 {round_no} 轮校验输入\n"
+            + context_text
         )
         result = await llm.ainvoke(prompt)
-        notes.extend(_format_note(n) for n in result.notes)
+        notes.extend(f"R{round_no} {_format_note(n)}" for n in result.notes)
         status = result.status
     except Exception as e:
-        notes.append(f"[Phase4] Chief Verifier LLM failed: {e!s}")
+        notes.append(f"R{round_no} [Phase4] Chief Verifier LLM failed: {e!s}")
         status = "needs_human"
-
-    reflection_iterations = state.get("reflection_iterations", 0) + 1
 
     return {
         "verification_notes": notes,
-        "reflection_iterations": reflection_iterations,
+        "latest_verification_notes": notes,
+        "reflection_iterations": round_no,
         "status": status,
     }

@@ -2,38 +2,62 @@
 
 from __future__ import annotations
 
+import contextlib
 import os
 from pathlib import Path
 
 import chromadb
+from chromadb.config import Settings
 
 PERSIST_DIR = Path(os.environ.get("DEEPDRAW_CHROMA_DIR", "./.chroma_db"))
 
 COLLECTION_MANUALS = "enterprise_manuals"
 COLLECTION_DRAWINGS = "historical_drawings"
 
+_CLIENTS: dict[str, object] = {}
+_EMBEDDING_FN = None
+
 
 def get_client(persist: bool = True):
     """Get ChromaDB client. EphemeralClient avoids macOS lock file issues in tests."""
+    settings = Settings(anonymized_telemetry=False)
     if persist:
-        PERSIST_DIR.mkdir(parents=True, exist_ok=True)
-        return chromadb.PersistentClient(path=str(PERSIST_DIR))
-    return chromadb.EphemeralClient()
+        key = str(PERSIST_DIR.resolve())
+        client = _CLIENTS.get(key)
+        if client is None:
+            PERSIST_DIR.mkdir(parents=True, exist_ok=True)
+            # One client per process: reopening SQLite + collection state on
+            # every reflection round is pure overhead.
+            client = chromadb.PersistentClient(path=key, settings=settings)
+            _CLIENTS[key] = client
+        return client
+    return chromadb.EphemeralClient(settings=settings)
+
+
+def _default_embedding():
+    """Process-wide default embedding, initialized once.
+
+    Chroma's ONNX MiniLM builds its first inference session in ~37s on this
+    machine. A per-collection instance made every reflection round pay that
+    cost again.
+    """
+    global _EMBEDDING_FN
+    if _EMBEDDING_FN is None:
+        from chromadb.utils import embedding_functions
+
+        _EMBEDDING_FN = embedding_functions.DefaultEmbeddingFunction()
+    return _EMBEDDING_FN
 
 
 def get_or_create_collection(client, name: str, embedding_fn=None):
     """Get or create a collection with cosine distance.
 
-    If no embedding_fn provided, uses ChromaDB's default ONNX MiniLM-L6 (~80MB).
-    For prod use OpenAI or another embedding via embedding_fn param.
+    If no embedding_fn provided, uses ChromaDB's default ONNX MiniLM-L6
+    (~80MB), initialized once per process.
     """
     if embedding_fn is None:
-        try:
-            from chromadb.utils import embedding_functions
-
-            embedding_fn = embedding_functions.DefaultEmbeddingFunction()
-        except Exception:
-            pass  # tests may pass empty collection; query() will raise at runtime
+        with contextlib.suppress(Exception):
+            embedding_fn = _default_embedding()
     return client.get_or_create_collection(
         name=name,
         embedding_function=embedding_fn,

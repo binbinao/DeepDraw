@@ -216,6 +216,20 @@ async def test_drawing_auditor_node_extracts_errors_from_vision(fake_llm) -> Non
 
 
 @pytest.mark.asyncio
+async def test_drawing_auditor_node_skips_manufacturing_only_page(fake_llm) -> None:
+    state = {
+        "intermediate": {
+            "file_type": "pdf",
+            "images_b64": ["fakebase64"],
+            "text_blocks": ["SHOW ME EDGES ONLY. DO NOT INCLUDE THIS PAGE IN DRAWING PACKAGES."],
+        }
+    }
+    result = await drawing_auditor.drawing_auditor_node(state)
+    assert result["errors"] == []
+    assert any("manufacturing-only" in n for n in result["verification_notes"])
+
+
+@pytest.mark.asyncio
 async def test_drawing_auditor_node_handles_llm_failure(monkeypatch) -> None:
     from deepdraw.agents import drawing_auditor as m
 
@@ -311,6 +325,8 @@ async def test_chief_verifier_node_uses_llm_verdict(fake_llm) -> None:
     assert result["status"] == "success"
     assert result["reflection_iterations"] == 1
     assert any("material_compat" in n for n in result["verification_notes"])
+    assert result["latest_verification_notes"] == result["verification_notes"]
+    assert all(n.startswith("R1 ") for n in result["verification_notes"])
 
 
 @pytest.mark.asyncio

@@ -72,6 +72,10 @@ def run(
         "errors": final_state.get("errors", []),
         "bom": final_state.get("bom", []),
         "process_plan": final_state.get("process_plan", []),
+        "process_plan_history": [
+            {"round": i + 1, "step_count": len(plan)}
+            for i, plan in enumerate(final_state.get("process_plan_history", []))
+        ],
         "verification_notes": final_state.get("verification_notes", []),
         "reflection_iterations": final_state.get("reflection_iterations", 0),
         "status": final_state.get("status", "unknown"),

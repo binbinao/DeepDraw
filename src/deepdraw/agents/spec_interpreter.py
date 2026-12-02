@@ -53,7 +53,9 @@ async def spec_interpreter_node(state: AgentState) -> dict:
 
     spec_result = SpecLLMResult()
     if intermediate.get("text_blocks"):
-        pdf_text = "\n\n".join(intermediate["text_blocks"])[:4000]
+        pdf_text = "\n\n".join(intermediate["text_blocks"])
+        if len(pdf_text) > 8000:
+            pdf_text = pdf_text[:8000] + "\n…[truncated]"
         try:
             llm = get_structured_llm("spec_interpreter", SpecLLMResult)
             prompt = load_prompt("spec_interpreter").safe_substitute(pdf_text=pdf_text)

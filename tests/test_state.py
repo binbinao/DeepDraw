@@ -14,6 +14,7 @@ def test_agent_state_has_required_fields() -> None:
         "bom",
         "process_plan",
         "verification_notes",
+        "latest_verification_notes",
         "reflection_iterations",
         "final_report",
         "status",

@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 import asyncio
+import json
+from concurrent.futures import ThreadPoolExecutor
 from typing import Literal
 
 from pydantic import BaseModel, Field
@@ -44,6 +46,12 @@ class ProcessPlanLLMResult(BaseModel):
     steps: list[ProcessStepLLM] = []
 
 
+# Chroma's Rust client and ONNX session are not safe to hop between arbitrary
+# pool threads. Pin every RAG call to one OS thread so the cached client and
+# embedding instance are only ever touched by the thread that built them.
+_RAG_EXECUTOR = ThreadPoolExecutor(max_workers=1, thread_name_prefix="deepdraw-rag")
+
+
 def _rag_query_sync(query_text: str, n_results: int = 3) -> tuple[str, list[str]]:
     """Sync RAG query. Returns (formatted_context, raw_texts_list).
 
@@ -79,20 +87,27 @@ async def process_recommender_node(state: AgentState) -> dict:
     notes: list[str] = []
     rag_raw: list[str] = []
     try:
-        rag_context, rag_raw = await asyncio.to_thread(_rag_query_sync, query_text)
+        loop = asyncio.get_running_loop()
+        rag_context, rag_raw = await loop.run_in_executor(
+            _RAG_EXECUTOR, _rag_query_sync, query_text
+        )
     except Exception as e:
         rag_context = ""
         notes.append(f"[Phase5] RAG 召回失败，降级为通用工艺知识: {e!s}")
 
+    previous_plan = state.get("process_plan", []) or []
+    feedback = state.get("latest_verification_notes", []) or []
     context = {
-        "material": spec.get("material"),
-        "thickness_mm": spec.get("thickness_mm"),
-        "batch_size": spec.get("batch_size"),
-        "surface_treatment": spec.get("surface_treatment"),
-        "error_count": len(errors),
-        "bom_count": len(bom),
-        "entity_count": len(entities),
+        "spec": spec,
+        "errors": errors,
+        "bom": bom,
+        "entities": entities,
+        "previous_process_plan": previous_plan,
+        "latest_verification_notes": feedback,
     }
+    context_text = json.dumps(context, ensure_ascii=False, default=str)
+    if len(context_text) > 12000:
+        context_text = context_text[:12000] + "\n…(truncated)"
 
     try:
         llm = get_structured_llm("process_recommender", ProcessPlanLLMResult)
@@ -103,7 +118,7 @@ async def process_recommender_node(state: AgentState) -> dict:
             + "\n\n## 企业工艺知识（RAG 召回）\n"
             + (rag_context or "（无匹配，使用通用知识）")
             + "\n\n## 当前输入\n"
-            + str(context)[:3000]
+            + context_text
         )
         result = await llm.ainvoke(prompt)
         steps = [s.model_dump() for s in result.steps]

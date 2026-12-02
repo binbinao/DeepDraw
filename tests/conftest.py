@@ -2,12 +2,33 @@
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 
 import pytest
 
 from deepdraw.graph import graph
 from deepdraw.state import AgentState
+
+
+@pytest.fixture(autouse=True)
+def _isolate_llm_env(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep the suite offline: ambient provider credentials must not leak in.
+
+    Without this, a developer shell that exported OPENAI_COMPAT_* (e.g. a local
+    gateway) turns "degrades without keys" tests into real network calls that
+    can hang for minutes.
+    """
+    for key in list(os.environ):
+        if key.startswith("DEEPDRAW_LLM_") or key in {
+            "OPENAI_API_KEY",
+            "ANTHROPIC_API_KEY",
+            "OPENAI_COMPAT_BASE_URL",
+            "OPENAI_COMPAT_API_KEY",
+            "OPENAI_COMPAT_MODEL",
+            "OPENAI_COMPAT_HEADERS",
+        }:
+            monkeypatch.delenv(key, raising=False)
 
 
 @pytest.fixture

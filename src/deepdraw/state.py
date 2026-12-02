@@ -84,6 +84,10 @@ class AgentState(TypedDict, total=False):
     process_plan: list[ProcessStep]
     # Reflection state (used by Chief Verifier ↔ Process Recommender loop)
     verification_notes: Annotated[list[str], operator.add]
+    # Latest round only (no reducer): the optimizer's input contract. The
+    # cumulative log above is for humans; feeding it back would make every
+    # round re-litigate findings that were already fixed.
+    latest_verification_notes: list[str]
     reflection_iterations: int
     # Phase 6 — Self-play reflection: each round's process_plan preserved
     process_plan_history: Annotated[list[list[ProcessStep]], operator.add]

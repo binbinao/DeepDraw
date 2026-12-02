@@ -13,6 +13,9 @@ build/
 # Phase 7 generated NG drawings — regenerate via `python scripts/generate_ng_drawings.py`
 fixtures/ng_drawings/*.pdf
 
+# Third-party sample drawings for manual testing — not redistributed
+fixtures/external/
+
 # ChromaDB persistence — regenerate via `deepdraw index`.
 # Tracking it makes every `deepdraw index` run produce a spurious binary diff.
 .chroma_db/
