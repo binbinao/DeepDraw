@@ -160,3 +160,21 @@ ruff format .               # formatter (optional)
 - Editing CLI? Mirror typer `app` structure (`run`, `index`, `search`, `wipe`); the `poc` sub-app exposes `deepdraw poc run|report|validate` (Phase 7).
 - Modifying the RAG layer? Watch the macOS file-lock issue — prefer `EphemeralClient` in tests, persistent `./.chroma_db` only at runtime.
 - Always run `pytest` + `ruff check .` before yielding on non-trivial changes; smoke a real drawing through `deepdraw run` when touching graph/agent code.
+
+## Agent skills
+
+### Issue tracker
+
+Issues live in this repo's GitHub Issues, driven by the `gh` CLI. See `docs/agents/issue-tracker.md`.
+
+### Triage labels
+
+The five canonical triage roles use their own label strings: `needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`. See `docs/agents/triage-labels.md`.
+
+### Workflow
+
+PRD and phase plans stay the roadmap; work outside a phase uses `to-spec`/`to-tickets`, `src/` changes go through a branch reviewed at `origin/main...HEAD`, and TDD seams are pre-approved. See `docs/agents/workflow.md`.
+
+### Domain docs
+
+Single-context layout: root `GLOSSARY.md` + `docs/adr/`. See `docs/agents/domain.md`.
