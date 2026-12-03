@@ -19,3 +19,6 @@ fixtures/external/
 # ChromaDB persistence — regenerate via `deepdraw index`.
 # Tracking it makes every `deepdraw index` run produce a spurious binary diff.
 .chroma_db/
+
+# External harness session/memory state parked inside the repo root
+.dsh-meow/
