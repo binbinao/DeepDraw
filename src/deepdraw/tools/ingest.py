@@ -32,39 +32,50 @@ def _chunk_text(text: str, chunk_size: int = 1000, overlap: int = 200) -> list[s
 _DEFAULT_EMBEDDING_AGENT = "bom_generator"  # borrows the LLM profile's API key/URL
 
 
+class _ChromaEmbeddingAdapter:
+    """Expose a LangChain ``Embeddings`` object as Chroma's EmbeddingFunction.
+
+    Chroma validates ``__call__(self, input)`` and ``name()``; a raw LangChain
+    object has neither, which made ``deepdraw index`` fail with
+    "Expected EmbeddingFunction.__call__ ... got args/kwargs".
+    """
+
+    def __init__(self, embeddings) -> None:
+        self._embeddings = embeddings
+
+    def __call__(self, input):  # noqa: A002 - Chroma requires this exact name
+        return self._embeddings.embed_documents(list(input))
+
+    def name(self) -> str:
+        return f"langchain-{type(self._embeddings).__name__}"
+
+
 def get_default_embedding():
-    """Lazy-load embeddings matching the active LLM profile.
+    """Lazy-load embeddings for official OpenAI profiles only.
 
-    For ``openai`` and ``openai-compatible`` providers this returns an
-    ``OpenAIEmbeddings`` instance using the same ``base_url`` / ``api_key``
-    that the chat models use. For ``anthropic`` there is no native embedding
-    endpoint — we fall back to OpenAI's official API and require
-    ``OPENAI_API_KEY`` (or return ``None`` to disable embedding).
-
-    Returns ``None`` if the integration package is missing or no key is set,
-    so callers can degrade gracefully (Chroma will then use a local
-    all-MiniLM stub via ``embedding_fn=None``).
+    A local OpenAI-compatible gateway commonly serves chat completions but not
+    ``/v1/embeddings``; reusing it silently broke indexing. Third-party and
+    Anthropic profiles therefore return ``None`` so Chroma falls back to its
+    local all-MiniLM embedding.
     """
     try:
         from langchain_openai import OpenAIEmbeddings  # type: ignore[import-not-found]
     except Exception:
         return None
 
-    # Reuse the active LLM profile so embeddings + chat share one endpoint.
+    # Reuse the active LLM profile only when it is official OpenAI.
     from deepdraw.llm import get_profile  # local import to avoid cycles
 
     profile = get_profile(_DEFAULT_EMBEDDING_AGENT)
-    base_url = profile.extra.get("base_url")
-    api_key = profile.extra.get("api_key") or _env_fallback("OPENAI_API_KEY")
+    if profile.name not in {"gpt4o", "gpt4o_mini"}:
+        return None
+    api_key = _env_fallback("OPENAI_API_KEY")
     if not api_key:
         return None
-    model = (
-        "text-embedding-3-small"
-        if profile.provider in {"openai", "openai-compatible"}
-        else "text-embedding-3-small"
-    )
     try:
-        return OpenAIEmbeddings(model=model, api_key=api_key, base_url=base_url)
+        return _ChromaEmbeddingAdapter(
+            OpenAIEmbeddings(model="text-embedding-3-small", api_key=api_key)
+        )
     except Exception:
         return None
 
